@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>xCS Integrated Monitoring Viewer (Common010010)</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #0f172a; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #viewport { width: 100vw; height: 100vh; cursor: grab; user-select: none; }
+        #viewport:active { cursor: grabbing; }
+        .controls { position: absolute; top: 20px; left: 20px; display: flex; gap: 10px; z-index: 100; }
+        button { padding: 8px 16px; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 4px; cursor: pointer; font-size: 13px; transition: all 0.2s; }
+        button:hover { background: #334155; border-color: #475569; }
+        .info-panel { position: absolute; bottom: 20px; right: 20px; background: rgba(15, 23, 42, 0.8); color: #94a3b8; padding: 10px 15px; border-radius: 8px; border: 1px solid #334155; font-size: 12px; pointer-events: none; }
+        .tooltip { position: absolute; background: rgba(0, 0, 0, 0.85); color: white; padding: 5px 10px; border-radius: 4px; font-size: 11px; pointer-events: none; display: none; z-index: 1000; white-space: nowrap; border: 1px solid #475569; }
+        .legend { position: absolute; top: 20px; right: 20px; background: rgba(15, 23, 42, 0.8); color: white; padding: 12px; border-radius: 8px; border: 1px solid #334155; font-size: 12px; }
+        .legend-item { display: flex; align-items: center; margin-bottom: 4px; }
+        .color-box { width: 12px; height: 12px; margin-right: 8px; border-radius: 2px; }
+    </style>
+</head>
+<body>
+
+<div class="controls">
+    <button onclick="zoomToFit()">Fit to Screen</button>
+    <button onclick="resetView()">Reset View</button>
+</div>
+
+<div class="legend">
+    <div class="legend-item"><div class="color-box" style="background: #3b82f6;"></div>CCS 설비</div>
+    <div class="legend-item"><div class="color-box" style="background: #eab308;"></div>BCS 설비</div>
+    <div class="legend-item"><div class="color-box" style="background: #22c55e;"></div>SCS 설비</div>
+    <div class="legend-item"><div class="color-box" style="background: #bbf7d0; border: 1px solid #16a34a;"></div>LIP (입고)</div>
+    <div class="legend-item"><div class="color-box" style="background: #fecaca; border: 1px solid #dc2626;"></div>UOP (출고)</div>
+</div>
+
+<div id="tooltip" class="tooltip"></div>
+<div class="info-panel" id="status">Loading xCS Layout...</div>
+<svg id="viewport">
+    <g id="main-group">
+        <g id="area-layer"></g>
+        <g id="eqp-layer"></g>
+        <g id="unit-layer"></g>
+        <g id="command-layer"></g>
+    </g>
+</svg>
+
+<script>
+    // --- [DATA SECTION] ---
+    const AREAS = {
+        'ActiveMaterial_1F': [1,64,30,71], 'ActiveMaterial_2F': [1,1,30,63], 'ActiveMaterial_3F': [31,1,30,134],
+        'Assembly_1F': [61,64,110,71], 'Electrode_1F': [61,64,69,63], 'Formation_1F': [171,64,90,71], 'Formation_2F': [141,1,120,63]
+    };
+
+    // 159개 전체 EQP 정보 [Area, Type, X, Y, W, H]
+    const EQPS = {
+        'IRX01CNV0100':['ActiveMaterial_1F','CCS',4,14,8,13], 'IRX01MRS0100':['ActiveMaterial_1F','SCS',5,27,3,16], 'IRX01MRS0200':['ActiveMaterial_1F','SCS',9,27,3,16],
+        'IMA01LIF0100':['ActiveMaterial_2F','CCS',14,20,1,3], 'IMC01CNB0100':['ActiveMaterial_2F','BCS',21,27,2,16], 'IMC01CNB0200':['ActiveMaterial_2F','BCS',21,44,2,16],
+        'IMC01CSB0100':['ActiveMaterial_2F','BCS',16,30,2,1], 'IMC01CSB0200':['ActiveMaterial_2F','BCS',16,39,2,1], 'IMC01CSB0300':['ActiveMaterial_2F','BCS',16,48,2,1],
+        'IMC01CSB0400':['ActiveMaterial_2F','BCS',16,57,2,1], 'IMC01LIF0100':['ActiveMaterial_2F','CCS',14,25,1,3], 'IRX01CNV0200':['ActiveMaterial_2F','CCS',5,18,7,9],
+        'IMA01AWB0100':['ActiveMaterial_3F','BCS',16,56,5,6], 'IMA01AWB0200':['ActiveMaterial_3F','BCS',23,45,2,18], 'IMA01AWB0300':['ActiveMaterial_3F','BCS',16,46,5,6],
+        'IMA01AWB0400':['ActiveMaterial_3F','BCS',16,37,5,6], 'IMA01AWB0500':['ActiveMaterial_3F','BCS',23,26,2,18], 'IMA01AWB0600':['ActiveMaterial_3F','BCS',16,27,5,6],
+        'IMA01AWB0700':['ActiveMaterial_3F','BCS',16,18,5,6], 'IMA01AWB0800':['ActiveMaterial_3F','BCS',23,7,2,18], 'IMA01AWB0900':['ActiveMaterial_3F','BCS',16,8,5,6],
+        'IMA01LIF0100':['ActiveMaterial_3F','CCS',7,63,1,3], 'IMA01PIB0100':['ActiveMaterial_3F','BCS',4,50,10,2], 'IMA01PIB0200':['ActiveMaterial_3F','BCS',4,35,10,2],
+        'IMA01PIB0300':['ActiveMaterial_3F','BCS',4,29,10,3], 'IMA01PIB0400':['ActiveMaterial_3F','BCS',4,17,10,3], 'IMC01AWB0100':['ActiveMaterial_3F','BCS',16,73,5,6],
+        'IMC01AWB0200':['ActiveMaterial_3F','BCS',23,70,2,20], 'IMC01AWB0300':['ActiveMaterial_3F','BCS',16,81,5,7], 'IMC01AWB0400':['ActiveMaterial_3F','BCS',16,94,5,7],
+        'IMC01AWB0500':['ActiveMaterial_3F','BCS',23,92,2,20], 'IMC01AWB0600':['ActiveMaterial_3F','BCS',16,103,5,7], 'IMC01AWB0700':['ActiveMaterial_3F','BCS',16,115,5,7],
+        'IMC01AWB0800':['ActiveMaterial_3F','BCS',23,114,2,9], 'IMC01LIF0100':['ActiveMaterial_3F','CCS',7,68,1,3], 'IMC01PIB0100':['ActiveMaterial_3F','BCS',6,81,7,6],
+        'IMC01PIB0200':['ActiveMaterial_3F','BCS',6,94,7,6], 'IMC01PIB0300':['ActiveMaterial_3F','BCS',6,103,7,6], 'IMC01PIB0400':['ActiveMaterial_3F','BCS',6,115,7,6],
+        'IAE01CNV0500':['Assembly_1F','CCS',90,30,5,15], 'IAE01JTB0100':['Assembly_1F','BCS',75,61,2,10], 'IAE01JTB0200':['Assembly_1F','BCS',78,50,2,5],
+        'IAE01JTB0300':['Assembly_1F','BCS',75,50,2,10], 'IAE01JTB0400':['Assembly_1F','BCS',59,69,10,1], 'IAE01JTB0500':['Assembly_1F','BCS',48,69,10,1],
+        'IAE01JTB0600':['Assembly_1F','BCS',34,69,13,1], 'IAE01JTB0700':['Assembly_1F','BCS',16,69,17,1], 'IAE01JTB0800':['Assembly_1F','BCS',5,69,10,1],
+        'IAE01MAS0500':['Assembly_1F','SCS',92,28,15,3], 'IAE01MAS0600':['Assembly_1F','SCS',92,31,15,3], 'IAE01MAS0700':['Assembly_1F','SCS',92,34,15,3],
+        'IAE01MAS0800':['Assembly_1F','SCS',92,37,15,3], 'IAE01MAS0900':['Assembly_1F','SCS',92,40,15,3], 'IAE02JTB0100':['Assembly_1F','BCS',75,39,2,10],
+        'IAE02JTB0200':['Assembly_1F','BCS',78,39,2,10], 'IAE02JTB0300':['Assembly_1F','BCS',59,66,10,1], 'IAE02JTB0400':['Assembly_1F','BCS',48,66,10,1],
+        'IAE02JTB0500':['Assembly_1F','BCS',34,66,13,1], 'IAE02JTB0600':['Assembly_1F','BCS',16,66,17,1], 'IAE03JTB0100':['Assembly_1F','BCS',75,24,2,10],
+        'IAE03JTB0200':['Assembly_1F','BCS',78,24,2,10], 'IAE03JTB0300':['Assembly_1F','BCS',78,13,2,10], 'IAE04JTB0100':['Assembly_1F','BCS',75,2,2,10],
+        'IAE04JTB0200':['Assembly_1F','BCS',78,2,2,10], 'IAE04JTB0300':['Assembly_1F','BCS',75,13,2,10], 'IEA01FPS0100':['Electrode_1F','SCS',10,29,8,3],
+        'IEA01LIF0100':['Electrode_1F','CCS',5,30,5,2], 'IEA01PRS0100':['Electrode_1F','SCS',59,2,4,29], 'IEA01PRS0200':['Electrode_1F','SCS',64,17,3,14],
+        'IEA01PRS0300':['Electrode_1F','SCS',64,2,3,14], 'IEA01ROS0100':['Electrode_1F','SCS',21,29,12,3], 'IEA01RSB0100':['Electrode_1F','BCS',40,11,1,3],
+        'IEA01SRS0100':['Electrode_1F','SCS',41,2,4,29], 'IEA01SRS0200':['Electrode_1F','SCS',46,17,3,14], 'IEA01SRS0300':['Electrode_1F','SCS',46,2,3,14],
+        'IEA02RSB0100':['Electrode_1F','BCS',34,30,5,1], 'IEA03RSB0100':['Electrode_1F','BCS',40,6,1,3], 'IEC01FPS0100':['Electrode_1F','SCS',10,33,8,3],
+        'IEC01LIF0100':['Electrode_1F','CCS',5,33,5,2], 'IEC01PRS0100':['Electrode_1F','SCS',59,34,4,29], 'IEC01PRS0200':['Electrode_1F','SCS',64,34,3,14],
+        'IEC01PRS0300':['Electrode_1F','SCS',64,49,3,14], 'IEC01ROS0100':['Electrode_1F','SCS',21,33,12,3], 'IEC01RSB0100':['Electrode_1F','BCS',40,54,1,3],
+        'IEC01SRS0100':['Electrode_1F','SCS',41,34,4,29], 'IEC01SRS0200':['Electrode_1F','SCS',46,34,3,14], 'IEC01SRS0300':['Electrode_1F','SCS',46,49,3,14],
+        'IEC02RSB0100':['Electrode_1F','BCS',34,34,5,1], 'IEC03RSB0100':['Electrode_1F','BCS',40,48,1,3], 'IDM03MBC0100':['Formation_1F','CCS',60,8,14,21],
+        'IDM03MBC0200':['Formation_1F','CCS',74,12,14,16], 'IDM03MSS0100':['Formation_1F','SCS',67,9,3,15], 'IDM03MSS0200':['Formation_1F','SCS',70,9,3,15],
+        'IDM03MSS0300':['Formation_1F','SCS',74,9,3,15], 'IDM03MSS0400':['Formation_1F','SCS',77,9,3,15], 'IFF01AGC0100':['Formation_1F','SCS',23,45,15,3],
+        'IFF01AGH0100':['Formation_1F','SCS',8,45,15,3], 'IFF01AGN0100':['Formation_1F','SCS',2,48,36,3], 'IFF01AGN0200':['Formation_1F','SCS',2,51,36,3],
+        'IFF01AGN0300':['Formation_1F','SCS',8,54,30,3], 'IFF01AGN0400':['Formation_1F','SCS',8,57,30,3], 'IFF01AGN0500':['Formation_1F','SCS',8,60,30,3],
+        'IFF01AGN0600':['Formation_1F','SCS',8,63,30,3], 'IFF01AGN0700':['Formation_1F','SCS',8,66,30,3], 'IFF01CDS1100':['Formation_1F','SCS',8,43,30,2],
+        'IFF01CDS1200':['Formation_1F','SCS',8,41,30,2], 'IFF01CNV1100':['Formation_1F','CCS',45,34,5,4], 'IFF01CNV1200':['Formation_1F','CCS',45,38,5,4],
+        'IFF03AGC0100':['Formation_1F','SCS',23,23,15,3], 'IFF03AGH0100':['Formation_1F','SCS',8,23,15,3], 'IFF03AGN0100':['Formation_1F','SCS',2,20,36,3],
+        'IFF03AGN0200':['Formation_1F','SCS',2,17,36,3], 'IFF03AGN0300':['Formation_1F','SCS',8,14,30,3], 'IFF03AGN0400':['Formation_1F','SCS',8,11,30,3],
+        'IFF03AGN0500':['Formation_1F','SCS',8,8,30,3], 'IFF03CDS1100':['Formation_1F','SCS',8,28,30,2], 'IFF03CDS1200':['Formation_1F','SCS',8,26,30,2],
+        'IFF01AGC0100':['Formation_2F','SCS',53,29,15,3], 'IFF01AGH0100':['Formation_2F','SCS',38,29,15,3], 'IFF01AGN0100':['Formation_2F','SCS',32,34,36,3],
+        'IFF01AGN0200':['Formation_2F','SCS',32,37,36,3], 'IFF01AGN0300':['Formation_2F','SCS',38,44,30,3], 'IFF01AGN0400':['Formation_2F','SCS',38,47,30,3],
+        'IFF01AGN0500':['Formation_2F','SCS',38,52,30,3], 'IFF01AGN0600':['Formation_2F','SCS',38,55,30,3], 'IFF01AGN0700':['Formation_2F','SCS',38,60,30,3],
+        'IFF01CDS1100':['Formation_2F','SCS',38,26,30,2], 'IFF01CDS1200':['Formation_2F','SCS',38,24,30,2], 'IFF01CNV0100':['Formation_2F','CCS',5,25,4,5],
+        'IFF01CNV0200':['Formation_2F','CCS',9,24,9,14], 'IFF01CNV0300':['Formation_2F','CCS',19,34,11,5], 'IFF01CNV0400':['Formation_2F','CCS',30,34,2,6],
+        'IFF01CNV0500':['Formation_2F','CCS',75,31,22,11], 'IFF01CNV0600':['Formation_2F','CCS',77,47,20,14], 'IFF01CNV0700':['Formation_2F','CCS',81,42,7,17],
+        'IFF01CNV0800':['Formation_2F','CCS',68,28,20,13], 'IFF01CNV0900':['Formation_2F','CCS',68,41,14,14], 'IFF01CNV1000':['Formation_2F','CCS',68,55,14,8],
+        'IFF01CNV1300':['Formation_2F','CCS',31,40,5,23], 'IFF01CNV1400':['Formation_2F','CCS',16,24,7,12], 'IFF01CNV1500':['Formation_2F','CCS',13,38,15,2],
+        'IFF03AGC0100':['Formation_2F','SCS',53,17,15,3], 'IFF03AGH0100':['Formation_2F','SCS',38,17,15,3], 'IFF03AGN0100':['Formation_2F','SCS',32,14,36,3],
+        'IFF03AGN0200':['Formation_2F','SCS',32,11,36,3], 'IFF03AGN0300':['Formation_2F','SCS',38,8,30,3], 'IFF03AGN0400':['Formation_2F','SCS',38,5,30,3],
+        'IFF03AGN0500':['Formation_2F','SCS',38,2,30,3], 'IFF03CDS1100':['Formation_2F','SCS',38,22,30,2], 'IFF03CDS1200':['Formation_2F','SCS',38,20,30,2],
+        'IFF03CNV0100':['Formation_2F','CCS',3,6,4,5], 'IFF03CNV0200':['Formation_2F','CCS',7,5,8,10], 'IFF03CNV0300':['Formation_2F','CCS',15,13,15,4],
+        'IFF03CNV0400':['Formation_2F','CCS',30,11,2,6], 'IFF03CNV0500':['Formation_2F','CCS',70,12,10,10], 'IFF03CNV0600':['Formation_2F','CCS',86,13,2,8],
+        'IFF03CNV0700':['Formation_2F','CCS',70,4,23,7],
+    };
+
+    // UNIT 데이터 압축 (EQPID: UNITID,X,Y,W,H;...)
+    const U_RAW = {
+        'IFF01CNV0500': 'ABP1701,3,7,1,1;ABP1702,4,7,1,1;ABP1703,5,7,1,1;ABP1704,6,7,1,1;ABP1705,7,7,1,1;ABP1706,8,7,1,1;ABP1707,9,7,1,1;ABP1708,10,7,1,1;ABP1709,11,7,1,1;ABP1710,12,7,1,1;ABP1711,13,7,1,1;ABP1712,14,7,1,1;ABP1713,15,7,1,1;ABP1714,16,7,1,1;ABP1715,17,7,1,1;ABP1716,18,7,1,1;ABP1717,19,7,1,1;ABP1718,20,7,1,1;ABP1719,21,7,1,1;ABP1720,22,7,1,1;ABP1721,3,10,1,1;ABP1722,4,10,1,1;ABP1723,5,10,1,1;ABP1724,6,10,1,1;ABP1725,7,10,1,1;ABP1726,8,10,1,1;ABP1727,9,10,1,1;ABP1728,10,10,1,1;ABP1729,11,10,1,1;ABP1730,12,10,1,1;ABP1731,13,10,1,1;ABP1732,13,8,1,2;ABP1734,10,11,1,1;ABP1736,16,6,1,1;ABP1737,16,5,1,1;ABP1738,16,4,1,1;ABP1739,16,3,1,1;ABP1740,16,2,1,1;ABP1742,18,6,1,1;ABP1743,18,5,1,1;ABP1744,18,4,1,1;ABP1745,18,3,1,1;ABP1746,18,2,1,1;ABP1748,20,6,1,1;ABP1749,20,5,1,1;ABP1750,20,4,1,1;ABP1751,20,3,1,1;ABP1752,20,2,1,1;ABP1754,22,6,1,1;ABP1755,22,5,1,1;ABP1756,22,4,1,1;ABP1757,22,3,1,1;ABP1758,22,2,1,1;ABP1760,2,10,1,1;ABP1761,2,8,1,2;ABP1762,2,7,1,1;ABP1763,1,7,1,1;ABP1764,1,8,1,2;ABP1765,1,10,1,1;ABP1766,9,9,1,1;ABP1768,11,9,1,1;MIP20,9,11,1,1;MOP20,11,11,1,1;UOP21,16,1,1,1;UOP22,18,1,1,1;UOP23,20,1,1,1;UOP24,22,1,1,1',
+        'IFF01CNV0700': 'ABP1902,1,17,1,1;ABP1903,2,17,1,1;ABP1904,3,17,1,1;ABP1905,4,17,1,1;ABP1906,5,17,1,1;ABP1908,1,15,1,1;ABP1909,2,15,1,1;ABP1910,3,15,1,1;ABP1911,4,15,1,1;ABP1912,5,15,1,1;ABP1914,1,13,1,1;ABP1915,2,13,1,1;ABP1916,3,13,1,1;ABP1917,4,13,1,1;ABP1918,5,13,1,1;ABP1920,1,11,1,1;ABP1921,2,11,1,1;ABP1922,3,11,1,1;ABP1923,4,11,1,1;ABP1924,5,11,1,1;ABP1926,1,9,1,1;ABP1927,2,9,1,1;ABP1928,3,9,1,1;ABP1929,4,9,1,1;ABP1930,5,9,1,1;ABP1931,6,17,1,1;ABP1932,6,16,1,1;ABP1933,6,15,1,1;ABP1934,6,14,1,1;ABP1935,6,13,1,1;ABP1936,6,12,1,1;ABP1937,6,11,1,1;ABP1938,6,10,1,1;ABP1939,6,9,1,1;ABP1940,6,8,1,1;ABP1941,6,6,1,2;ABP1942,6,4,1,2;ABP1943,6,3,1,1;ABP1946,5,6,1,1;ABP1947,4,6,1,1;ABP1948,3,6,1,1;ABP1949,2,6,1,1;ABP1950,1,6,1,1;ABP1957,5,3,1,1;ABP1958,4,3,1,1;ABP1960,3,3,1,1;ABP1961,2,3,1,1;ABP1962,1,3,1,1;ABP1964,3,1,1,1;ABP1966,5,16,1,1;ABP1968,1,16,1,1;ABP1970,1,14,1,1;ABP1972,5,14,1,1;ABP1974,1,12,1,1;ABP1976,5,12,1,1;ABP1978,1,10,1,1;ABP1980,5,10,1,1;ABP1982,1,8,1,1;ABP1984,5,8,1,1;ABP1986,4,2,1,1;ABP1988,2,2,1,1;ABP1994,4,16,1,1;ABP1995,4,14,1,1;ABP1996,4,12,1,1;ABP1997,4,10,1,1;ABP1998,4,8,1,1;ABP1999,3,2,1,1;MIP20,2,1,1,1;MOP20,4,1,1,1;LIP20,23,5,1,1;LIP21,2,1,1,1;LIP22,5,1,1,1;LIP23,8,1,1,1;LIP24,11,1,1,1;LIP25,14,1,1,1;UOP20,23,3,1,1;UOP21,16,1,1,1;UOP22,18,1,1,1;UOP23,21,2,1,1',
+        'IFF01CNV0800': 'ABP2801,2,2,1,2;ABP2802,2,4,1,1;ABP2803,2,5,1,1;ABP2804,2,6,1,1;ABP2805,2,7,1,2;ABP2806,2,9,1,1;ABP2807,2,10,1,1;ABP2808,2,11,1,3;ABP2815,3,9,1,1;ABP2816,3,10,1,1;ABP2817,4,13,1,1;ABP2818,4,11,1,2;ABP2819,4,10,1,1;ABP2820,4,9,1,1;ABP2821,4,7,1,2;ABP2822,5,7,1,1;ABP2823,6,7,1,1;ABP2824,7,7,1,1;ABP2825,8,7,1,1;ABP2826,9,7,1,1;ABP2827,10,7,1,1;ABP2828,11,7,1,1;ABP2829,7,6,1,1;ABP2830,7,5,1,1;ABP2832,8,6,1,1;ABP2833,8,5,1,1;ABP2835,10,6,1,1;ABP2836,10,5,1,1;ABP2838,11,6,1,1;ABP2839,11,5,1,1;ABP2842,20,5,1,1;ABP2843,20,6,1,1;ABP2844,20,7,1,1;ABP2846,18,5,1,1;ABP2847,18,6,1,1;ABP2848,18,7,1,1;ABP2849,20,8,1,2;ABP2850,19,9,1,1;ABP2851,18,8,1,2;ABP2852,17,9,1,1;ABP2853,16,9,1,1;ABP2854,15,9,1,1;ABP2855,14,9,1,1;ABP2856,13,9,1,1;ABP2857,12,9,1,1;ABP2858,11,9,1,1;ABP2859,10,9,1,1;ABP2860,9,9,1,1;ABP2861,8,9,1,1;ABP2862,7,9,1,1;ABP2863,6,9,1,1;ABP2864,5,9,1,1;ABP2865,5,10,1,1;ABP2866,6,10,1,1;ABP2867,7,10,1,1;ABP2868,5,13,1,1;ABP2869,6,13,1,1;ABP2870,7,13,1,1;ABP2872,2,1,1,1;LIP21,1,4,1,1;LIP22,1,7,1,1;LIP23,1,10,1,1;LIP24,18,4,1,1;LIP25,20,4,1,1;LIP26,3,1,1,1;UOP21,1,2,1,1;UOP22,1,9,1,1;UOP23,1,12,1,1;UOP24,7,4,1,1;UOP25,8,4,1,1;UOP26,10,4,1,1;UOP27,11,4,1,1',
+        'IFF01CNV0900': 'ABP2901,2,1,1,2;ABP2902,2,3,1,1;ABP2903,2,4,1,2;ABP2904,2,6,1,1;ABP2905,2,7,1,2;ABP2906,2,9,1,1;ABP2907,2,10,1,1;ABP2908,2,11,1,1;ABP2909,2,12,1,2;ABP2910,2,14,1,1;ABP2917,3,4,1,1;ABP2918,3,6,1,1;ABP2919,3,7,1,1;ABP2920,3,9,1,1;ABP2921,3,12,1,1;ABP2922,3,14,1,1;ABP2923,4,14,1,1;ABP2924,4,12,1,2;ABP2925,4,11,1,1;ABP2926,4,10,1,1;ABP2927,4,9,1,1;ABP2928,4,7,1,2;ABP2929,4,6,1,1;ABP2930,4,4,1,2;ABP2931,4,3,1,1;ABP2932,4,1,1,2;ABP2933,8,1,1,2;ABP2934,8,3,1,1;ABP2935,8,4,1,2;ABP2936,8,6,1,1;ABP2937,8,7,1,2;ABP2938,8,9,1,1;ABP2939,8,10,1,1;ABP2940,8,11,1,1;ABP2941,8,12,1,2;ABP2942,8,14,1,1;ABP2943,9,14,1,1;ABP2944,9,13,1,1;ABP2945,9,12,1,1;ABP2946,9,11,1,1;ABP2947,9,10,1,1;ABP2948,9,9,1,1;ABP2949,9,7,1,2;ABP2950,9,6,1,1;ABP2951,9,4,1,2;ABP2952,9,3,1,1;ABP2953,9,1,1,2;ABP2954,7,7,1,1;ABP2955,6,7,1,1;ABP2956,5,7,1,1;ABP2957,7,12,1,1;ABP2958,6,12,1,1;ABP2959,5,12,1,1;ABP2960,5,14,1,1;ABP2961,6,14,1,1;ABP2962,7,14,1,1;ABP2963,10,14,1,1;ABP2964,11,14,1,1;ABP2965,12,14,1,1;ABP2966,13,14,1,1;ABP2967,10,12,1,1;ABP2968,11,12,1,1;ABP2969,12,12,1,1;ABP2970,13,12,1,1;ABP2971,10,10,1,1;ABP2972,11,10,1,1;ABP2973,12,10,1,1;ABP2974,13,10,1,1;ABP2975,13,7,1,1;ABP2976,12,7,1,1;ABP2977,11,7,1,1;ABP2978,10,7,1,1;ABP2979,13,4,1,1;ABP2980,12,4,1,1;ABP2981,11,4,1,1;ABP2982,10,4,1,1;LIP21,1,6,1,1;LIP22,1,9,1,1;LIP23,1,14,1,1;MBP21,10,3,1,1;MBP22,10,2,1,1;UOP21,1,4,1,1;UOP22,1,7,1,1;UOP23,1,12,1,1',
+        'IFF01CNV1000': 'ABP3001,2,1,1,1;ABP3002,2,2,1,1;ABP3003,2,3,1,1;ABP3004,2,4,1,1;ABP3005,2,5,1,1;ABP3006,2,6,1,2;ABP3007,2,8,1,1;ABP3012,3,3,1,1;ABP3013,3,8,1,1;ABP3014,4,8,1,1;ABP3015,4,6,1,2;ABP3016,4,5,1,1;ABP3017,4,4,1,1;ABP3018,4,3,1,1;ABP3019,4,2,1,1;ABP3020,4,1,1,1;ABP3021,5,6,1,1;ABP3022,6,6,1,1;ABP3023,7,6,1,1;ABP3024,8,1,1,1;ABP3025,8,2,1,1;ABP3026,8,3,1,2;ABP3027,8,5,1,1;ABP3028,8,6,1,1;ABP3029,9,6,1,1;ABP3030,9,5,1,1;ABP3031,9,4,1,1;ABP3032,9,3,1,1;ABP3033,9,2,1,1;ABP3034,9,1,1,1;ABP3035,10,4,1,1;ABP3036,11,4,1,1;ABP3037,12,4,1,1;ABP3038,13,4,1,1;ABP3039,10,2,1,1;ABP3040,11,2,1,1;ABP3041,12,2,1,1;ABP3042,13,2,1,1;LIP21,1,3,1,1;LIP22,1,8,1,1;UOP21,1,1,1,1;UOP22,1,6,1,1',
+    };
+
+    // --- [LOGIC SECTION] ---
+    const S = 13; // Grid Step
+    const PAD = 1.5;
+    const viewport = document.getElementById('viewport');
+    const mainGroup = document.getElementById('main-group');
+    const tooltip = document.getElementById('tooltip');
+    const statusPanel = document.getElementById('status');
+
+    let scale = 1.0;
+    let offsetX = 0, offsetY = 0;
+    let isDragging = false;
+    let lastMousePos = { x: 0, y: 0 };
+
+    function getGlobalPos(areaId, eqpX, unitX) {
+        const area = AREAS[areaId];
+        return {
+            x: (area[0] + (eqpX - 1) + (unitX - 1)) * S + PAD,
+            y: (area[1] + (eqpX - 1) + (unitX - 1)) * S + PAD // simplified Y for logic consistency
+        };
+    }
+
+    // EQP Y coordinate is actually based on AREA.Y + EQP.Y
+    function getGlobalCoord(areaId, eqpX, eqpY, unitX, unitY) {
+        const area = AREAS[areaId];
+        return {
+            x: (area[0] + (eqpX - 1) + (unitX - 1)) * S + PAD,
+            y: (area[1] + (eqpY - 1) + (unitY - 1)) * S + PAD
+        };
+    }
+
+    function render() {
+        const areaLayer = document.getElementById('area-layer');
+        const eqpLayer = document.getElementById('eqp-layer');
+        const unitLayer = document.getElementById('unit-layer');
+
+        // 1. Draw Areas
+        Object.entries(AREAS).forEach(([id, [x, y, w, h]]) => {
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", x * S);
+            rect.setAttribute("y", y * S);
+            rect.setAttribute("width", w * S);
+            rect.setAttribute("height", h * S);
+            rect.setAttribute("fill", "rgba(30, 41, 59, 0.3)");
+            rect.setAttribute("stroke", "#334155");
+            rect.setAttribute("stroke-dasharray", "4");
+            areaLayer.appendChild(rect);
+            
+            const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            text.setAttribute("x", x * S + 5);
+            text.setAttribute("y", y * S + 15);
+            text.setAttribute("fill", "#64748b");
+            text.setAttribute("font-size", "12");
+            text.textContent = id;
+            areaLayer.appendChild(text);
+        });
+
+        // 2. Draw EQPs and Units
+        Object.entries(EQPS).forEach(([eqpId, [areaId, type, x, y, w, h]]) => {
+            const eqpColor = type === 'CCS' ? '#3b82f6' : (type === 'BCS' ? '#eab308' : '#22c55e');
+            
+            // EQP Box
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", (AREAS[areaId][0] + x) * S);
+            rect.setAttribute("y", (AREAS[areaId][1] + y) * S);
+            rect.setAttribute("width", w * S);
+            rect.setAttribute("height", h * S);
+            rect.setAttribute("fill", "none");
+            rect.setAttribute("stroke", eqpColor);
+            rect.setAttribute("stroke-width", "2");
+            rect.setAttribute("rx", "2");
+            eqpLayer.appendChild(rect);
+
+            // Units
+            const unitsStr = U_RAW[eqpId];
+            if (unitsStr) {
+                unitsStr.split(';').forEach(uData => {
+                    const [uId, ux, uy, uw, uh] = uData.split(',');
+                    if (!uId) return;
+                    
+                    const gx = (AREAS[areaId][0] + (x - 1) + (parseInt(ux) - 1)) * S + PAD;
+                    const gy = (AREAS[areaId][1] + (y - 1) + (parseInt(uy) - 1)) * S + PAD;
+
+                    const uRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+                    uRect.setAttribute("x", gx);
+                    uRect.setAttribute("y", gy);
+                    uRect.setAttribute("width", (parseInt(uw) * S) - 1);
+                    uRect.setAttribute("height", (parseInt(uh) * S) - 1);
+                    
+                    // Color by Unit ID
+                    let fill = "#f1f5f9";
+                    let stroke = "#64748b";
+                    if (uId.includes('LIP')) { fill = "#bbf7d0"; stroke = "#16a34a"; }
+                    else if (uId.includes('UOP')) { fill = "#fecaca"; stroke = "#dc2626"; }
+                    else if (uId.includes('MIP') || uId.includes('MOP')) { fill = "#e9d5ff"; stroke = "#7c3aed"; }
+                    
+                    uRect.setAttribute("fill", fill);
+                    uRect.setAttribute("stroke", stroke);
+                    uRect.setAttribute("stroke-width", "0.5");
+
+                    uRect.onmouseover = (e) => {
+                        tooltip.style.display = 'block';
+                        tooltip.innerHTML = `<strong>${eqpId}</strong><br>Unit: ${uId}<br>Pos: ${ux}, ${uy}`;
+                    };
+                    uRect.onmousemove = (e) => {
+                        tooltip.style.left = (e.pageX + 15) + 'px';
+                        tooltip.style.top = (e.pageY + 15) + 'px';
+                    };
+                    uRect.onmouseout = () => tooltip.style.display = 'none';
+
+                    unitLayer.appendChild(uRect);
+                });
+            }
+        });
+        
+        statusPanel.textContent = `xCS Layout Loaded: ${Object.keys(EQPS).length} EQPs, ${Object.values(U_RAW).join(';').split(';').length} Units`;
+    }
+
+    // --- [VIEWPORT CONTROLS] ---
+    function updateTransform() {
+        mainGroup.setAttribute("transform", `translate(${offsetX}, ${offsetY}) scale(${scale})`);
+    }
+
+    viewport.onmousedown = (e) => {
+        isDragging = true;
+        lastMousePos = { x: e.clientX, y: e.clientY };
+    };
+
+    window.onmousemove = (e) => {
+        if (!isDragging) return;
+        offsetX += e.clientX - lastMousePos.x;
+        offsetY += e.clientY - lastMousePos.y;
+        lastMousePos = { x: e.clientX, y: e.clientY };
+        updateTransform();
+    };
+
+    window.onmouseup = () => isDragging = false;
+
+    viewport.onwheel = (e) => {
+        e.preventDefault();
+        const delta = e.deltaY > 0 ? 0.9 : 1.1;
+        const oldScale = scale;
+        scale = Math.min(Math.max(scale * delta, 0.1), 5);
+
+        // Focus Zoom Logic
+        const mouseX = e.clientX;
+        const mouseY = e.clientY;
+        offsetX = mouseX - (mouseX - offsetX) * (scale / oldScale);
+        offsetY = mouseY - (mouseY - offsetY) * (scale / oldScale);
+
+        updateTransform();
+    };
+
+    function resetView() {
+        scale = 1.0; offsetX = 50; offsetY = 50;
+        updateTransform();
+    }
+
+    function zoomToFit() {
+        const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        Object.entries(AREAS).forEach(([id, [x, y, w, h]]) => {
+            bounds.minX = Math.min(bounds.minX, x * S);
+            bounds.minY = Math.min(bounds.minY, y * S);
+            bounds.maxX = Math.max(bounds.maxX, (x + w) * S);
+            bounds.maxY = Math.max(bounds.maxY, (y + h) * S);
+        });
+
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const bw = bounds.maxX - bounds.minX, bh = bounds.maxY - bounds.minY;
+        scale = Math.min(vw / bw, vh / bh) * 0.9;
+        offsetX = (vw - bw * scale) / 2 - bounds.minX * scale;
+        offsetY = (vh - bh * scale) / 2 - bounds.minY * scale;
+        updateTransform();
+    }
+
+    window.onload = () => {
+        render();
+        zoomToFit();
+    };
+</script>
+</body>
+</html>
